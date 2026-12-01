@@ -584,12 +584,16 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 		}
 		// ponte WebRTC (pion): o navegador espera Opus/RTP.
 		if ac.bridge != nil && ac.browserOpus != nil {
-			pcm48 := media.Upsample16to48(pcm16)
-			opus, err := ac.browserOpus.Encode(pcm48)
-			if err != nil || len(opus) == 0 {
-				return
+			// quadros de 20 ms: o silêncio de alinhamento deixa o bloco com tamanho
+			// que o Opus recusa, e o bloco inteiro (com a voz) era descartado.
+			sent := true
+			for _, frame := range media.SplitOpusFrames(media.Upsample16to48(pcm16)) {
+				opus, err := ac.browserOpus.Encode(frame)
+				if err != nil || len(opus) == 0 || ac.bridge.WriteOpus(opus, 20*time.Millisecond) != nil {
+					sent = false
+				}
 			}
-			if ac.bridge.WriteOpus(opus, 60*time.Millisecond) == nil {
+			if sent {
 				atomic.AddUint64(&ac.toBrowserN, 1)
 			}
 		} else if ac.rtpBridge == nil {

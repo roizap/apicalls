@@ -38,3 +38,21 @@ func NormalizeFrame(pcm []float32, n int) []float32 {
 	copy(out, pcm)
 	return out
 }
+
+// OpusFrame48k é um quadro Opus de 20 ms a 48 kHz.
+const OpusFrame48k = 960
+
+// SplitOpusFrames corta o PCM 48 kHz em quadros de OpusFrame48k amostras.
+// O Opus só aceita durações fixas (2,5–120 ms); o áudio do peer chega com
+// silêncio de preenchimento de tamanho arbitrário (alignPeerAudio) e, inteiro,
+// era recusado pelo encoder e descartado junto com a voz. O resto do último
+// quadro é completado com silêncio.
+func SplitOpusFrames(pcm []float32) [][]float32 {
+	var frames [][]float32
+	for len(pcm) > 0 {
+		f := make([]float32, OpusFrame48k)
+		pcm = pcm[copy(f, pcm):]
+		frames = append(frames, f)
+	}
+	return frames
+}
