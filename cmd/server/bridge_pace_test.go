@@ -29,13 +29,18 @@ func TestQueuePCM20(t *testing.T) {
 	}
 	enc := &encoderTeste{}
 	b := &Bridge{localTrack: track, paceEnc: enc}
-	for i := 0; i < 50; i++ { // rajada: bem mais que 200 ms de uma vez
-		b.QueuePCM20([]float32{float32(i)})
+	b.QueuePCM20(make([]float32, 960)) // zeros exatos: silêncio de alinhamento, não entra
+	for i := 1; i <= 50; i++ {         // rajada: bem mais que 200 ms de uma vez
+		v := float32(i) / 1000 // 1..10 até -40 dBFS (0,01), 11..50 acima
+		b.QueuePCM20([]float32{v})
 	}
-	// a rajada entra antes do 1º tick (20 ms): saem os quadros 0..39; o 0 é
-	// silêncio, os outros contam como voz
-	if d, v := b.paceDropped.Load(), b.paceDroppedVoice.Load(); d != 40 || v != 39 {
-		t.Fatalf("dropped=%d dropped_voice=%d, quer 40 e 39", d, v)
+	if s := b.paceSkippedPad.Load(); s != 1 {
+		t.Fatalf("skipped_pad=%d, quer 1", s)
+	}
+	// a rajada entra antes do 1º tick (20 ms): saem os quadros 1..40; 11..40
+	// contam como voz
+	if d, v := b.paceDropped.Load(), b.paceDroppedVoice.Load(); d != 40 || v != 30 {
+		t.Fatalf("dropped=%d dropped_voice=%d, quer 40 e 30", d, v)
 	}
 	semEnc := &Bridge{localTrack: track}
 	semEnc.QueuePCM20([]float32{1}) // sem encoder par: não liga o marcapasso
