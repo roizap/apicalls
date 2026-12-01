@@ -83,9 +83,10 @@ type Bridge struct {
 
 	// marcapasso do áudio do peer (QueueOpus20): fila de quadros de 20 ms
 	// escrita no ritmo do relógio, não no ritmo em que o relay entrega.
-	paceQ    chan []byte
+	paceQ    chan []float32
 	paceOnce sync.Once
 	paceDone chan struct{}
+	paceExit chan struct{} // fechado quando o marcapasso termina
 	stopOnce sync.Once
 }
 
@@ -94,19 +95,27 @@ type Bridge struct {
 // descartado em vez de virar atraso no navegador.
 const pacedMaxQueued = 10
 
-// opusSilence20ms é o quadro Opus de silêncio de 20 ms (CELT, banda cheia).
-var opusSilence20ms = []byte{0xf8, 0xff, 0xfe}
+// pcmEncoder é o encoder Opus 48 kHz da ponte (media.Codec).
+type pcmEncoder interface {
+	Encode(pcm []float32) ([]byte, error)
+}
 
-// QueueOpus20 enfileira um quadro Opus de 20 ms para o navegador. O primeiro
-// uso liga o marcapasso, que escreve exatamente um quadro a cada 20 ms (silêncio
-// quando a fila está vazia). Sem isso o relay do WhatsApp entrega em rajadas e o
+// QueuePCM20 enfileira um quadro PCM 48 kHz de 20 ms (960 amostras) para o
+// navegador. O primeiro uso liga o marcapasso, que codifica e escreve exatamente
+// um quadro a cada 20 ms. Sem isso o relay do WhatsApp entrega em rajadas e o
 // Chrome reage com buffer de segundos e voz esticada/comprimida.
-// Não misturar com WriteOpus na mesma ponte.
-func (b *Bridge) QueueOpus20(frame []byte) {
+// O silêncio (fila vazia) passa pelo MESMO encoder: um quadro de silêncio pronto
+// (CELT) entre quadros de voz (SILK) picota o começo e o fim de cada fala.
+// enc só é usado pela goroutine do marcapasso. Não misturar com WriteOpus.
+func (b *Bridge) QueuePCM20(frame []float32, enc pcmEncoder) {
 	b.paceOnce.Do(func() {
-		b.paceQ = make(chan []byte, pacedMaxQueued)
+		b.paceQ = make(chan []float32, pacedMaxQueued)
 		b.paceDone = make(chan struct{})
-		go b.paceAudio(b.paceQ, b.paceDone)
+		b.paceExit = make(chan struct{})
+		go func() {
+			defer close(b.paceExit)
+			b.paceAudio(b.paceQ, b.paceDone, enc)
+		}()
 	})
 	if b.paceQ == nil { // ponte já fechada antes do primeiro quadro
 		return
@@ -124,21 +133,24 @@ func (b *Bridge) QueueOpus20(frame []byte) {
 	}
 }
 
-func (b *Bridge) paceAudio(q chan []byte, done chan struct{}) {
+func (b *Bridge) paceAudio(q chan []float32, done chan struct{}, enc pcmEncoder) {
 	t := time.NewTicker(20 * time.Millisecond)
 	defer t.Stop()
+	silence := make([]float32, 960)
 	for {
 		select {
 		case <-done:
 			return
 		case <-t.C:
 		}
-		frame := opusSilence20ms
+		frame := silence
 		select {
 		case frame = <-q:
 		default:
 		}
-		_ = b.WriteOpus(frame, 20*time.Millisecond)
+		if opus, err := enc.Encode(frame); err == nil && len(opus) > 0 {
+			_ = b.WriteOpus(opus, 20*time.Millisecond)
+		}
 	}
 }
 
@@ -258,6 +270,9 @@ func (b *Bridge) Close() {
 	b.stopOnce.Do(func() {
 		if b.paceDone != nil {
 			close(b.paceDone)
+			// espera o marcapasso sair: o encoder (C) é liberado logo depois do
+			// Close da ponte (removeCall/setBridge).
+			<-b.paceExit
 		}
 	})
 	if b.pc != nil {
