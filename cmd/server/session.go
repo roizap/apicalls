@@ -589,9 +589,11 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 			sent := true
 			for _, frame := range media.SplitOpusFrames(media.Upsample16to48(pcm16)) {
 				opus, err := ac.browserOpus.Encode(frame)
-				if err != nil || len(opus) == 0 || ac.bridge.WriteOpus(opus, 20*time.Millisecond) != nil {
+				if err != nil || len(opus) == 0 {
 					sent = false
+					continue
 				}
+				ac.bridge.QueueOpus20(opus)
 			}
 			if sent {
 				atomic.AddUint64(&ac.toBrowserN, 1)

@@ -80,6 +80,66 @@ type Bridge struct {
 	OnICEState func(state string)
 	// connected marca que o ICE chegou a conectar ao menos uma vez.
 	connected atomic.Bool
+
+	// marcapasso do áudio do peer (QueueOpus20): fila de quadros de 20 ms
+	// escrita no ritmo do relógio, não no ritmo em que o relay entrega.
+	paceQ    chan []byte
+	paceOnce sync.Once
+	paceDone chan struct{}
+	stopOnce sync.Once
+}
+
+// pacedMaxQueued limita a fila do marcapasso a 200 ms: o excesso (rajada do
+// relay, ou pacote atrasado tocado depois do silêncio de alinhamento) é
+// descartado em vez de virar atraso no navegador.
+const pacedMaxQueued = 10
+
+// opusSilence20ms é o quadro Opus de silêncio de 20 ms (CELT, banda cheia).
+var opusSilence20ms = []byte{0xf8, 0xff, 0xfe}
+
+// QueueOpus20 enfileira um quadro Opus de 20 ms para o navegador. O primeiro
+// uso liga o marcapasso, que escreve exatamente um quadro a cada 20 ms (silêncio
+// quando a fila está vazia). Sem isso o relay do WhatsApp entrega em rajadas e o
+// Chrome reage com buffer de segundos e voz esticada/comprimida.
+// Não misturar com WriteOpus na mesma ponte.
+func (b *Bridge) QueueOpus20(frame []byte) {
+	b.paceOnce.Do(func() {
+		b.paceQ = make(chan []byte, pacedMaxQueued)
+		b.paceDone = make(chan struct{})
+		go b.paceAudio(b.paceQ, b.paceDone)
+	})
+	if b.paceQ == nil { // ponte já fechada antes do primeiro quadro
+		return
+	}
+	for {
+		select {
+		case b.paceQ <- frame:
+			return
+		default: // cheia: descarta o mais antigo e tenta de novo
+			select {
+			case <-b.paceQ:
+			default:
+			}
+		}
+	}
+}
+
+func (b *Bridge) paceAudio(q chan []byte, done chan struct{}) {
+	t := time.NewTicker(20 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		frame := opusSilence20ms
+		select {
+		case frame = <-q:
+		default:
+		}
+		_ = b.WriteOpus(frame, 20*time.Millisecond)
+	}
 }
 
 // WasConnected diz se o ICE desta ponte chegou a conectar.
@@ -194,6 +254,12 @@ func (b *Bridge) WriteVideo(au []byte) error {
 }
 
 func (b *Bridge) Close() {
+	b.paceOnce.Do(func() {}) // marcapasso nunca ligado: não liga mais
+	b.stopOnce.Do(func() {
+		if b.paceDone != nil {
+			close(b.paceDone)
+		}
+	})
 	if b.pc != nil {
 		_ = b.pc.Close()
 	}
