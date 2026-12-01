@@ -968,6 +968,8 @@ func (s *server) doWebRTC(sess *Session, w http.ResponseWriter, r *http.Request)
 	if ocErr != nil {
 		s.log.Warn("browser Opus codec unavailable — call audio disabled", "err", ocErr)
 		browserOpus = nil
+	} else {
+		bridge.paceEnc = browserOpus // par fixo: ver Bridge.paceEnc
 	}
 	bridge.OnBrowserRTP = func(payload []byte) {
 		if browserOpus == nil {

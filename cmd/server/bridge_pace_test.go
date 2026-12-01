@@ -28,9 +28,19 @@ func TestQueuePCM20(t *testing.T) {
 		t.Fatal(err)
 	}
 	enc := &encoderTeste{}
-	b := &Bridge{localTrack: track}
+	b := &Bridge{localTrack: track, paceEnc: enc}
 	for i := 0; i < 50; i++ { // rajada: bem mais que 200 ms de uma vez
-		b.QueuePCM20([]float32{float32(i)}, enc)
+		b.QueuePCM20([]float32{float32(i)})
+	}
+	// a rajada entra antes do 1º tick (20 ms): saem os quadros 0..39; o 0 é
+	// silêncio, os outros contam como voz
+	if d, v := b.paceDropped.Load(), b.paceDroppedVoice.Load(); d != 40 || v != 39 {
+		t.Fatalf("dropped=%d dropped_voice=%d, quer 40 e 39", d, v)
+	}
+	semEnc := &Bridge{localTrack: track}
+	semEnc.QueuePCM20([]float32{1}) // sem encoder par: não liga o marcapasso
+	if semEnc.paceQ != nil {
+		t.Fatal("marcapasso ligado sem encoder")
 	}
 	if n := len(b.paceQ); n > pacedMaxQueued {
 		t.Fatalf("fila com %d quadros, limite %d", n, pacedMaxQueued)
@@ -47,15 +57,15 @@ func TestQueuePCM20(t *testing.T) {
 	}
 
 	// abaixo da reserva o marcapasso toca silêncio e não consome a fila
-	reserva := &Bridge{localTrack: track}
+	reserva := &Bridge{localTrack: track, paceEnc: &encoderTeste{}}
 	for i := 0; i < pacedPrebuffer-1; i++ {
-		reserva.QueuePCM20([]float32{1}, &encoderTeste{})
+		reserva.QueuePCM20([]float32{1})
 	}
 	time.Sleep(70 * time.Millisecond)
 	if n := len(reserva.paceQ); n != pacedPrebuffer-1 {
 		t.Fatalf("consumiu abaixo da reserva: fila com %d", n)
 	}
-	reserva.QueuePCM20([]float32{1}, nil) // completa a reserva: passa a tocar
+	reserva.QueuePCM20([]float32{1}) // completa a reserva: passa a tocar
 	time.Sleep(90 * time.Millisecond)
 	if n := len(reserva.paceQ); n != 0 {
 		t.Fatalf("reserva completa não tocou: fila com %d", n)
@@ -65,10 +75,10 @@ func TestQueuePCM20(t *testing.T) {
 	}
 	reserva.Close()
 
-	fechada := &Bridge{localTrack: track}
+	fechada := &Bridge{localTrack: track, paceEnc: enc}
 	fechada.Close()
 	done := make(chan struct{})
-	go func() { fechada.QueuePCM20([]float32{1}, enc); close(done) }()
+	go func() { fechada.QueuePCM20([]float32{1}); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(time.Second):

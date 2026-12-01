@@ -90,7 +90,12 @@ type Bridge struct {
 	stopOnce sync.Once
 	// diagnóstico, no log do Close: fila vazia no meio da fala e quadros
 	// descartados por fila cheia.
-	paceUnderflows, paceDropped atomic.Uint64
+	paceQueued, paceUnderflows, paceDropped, paceDroppedVoice atomic.Uint64
+	// paceEnc é o encoder Opus par desta ponte, fixado ao criá-la (doWebRTC):
+	// ponte e encoder trocam juntos na renegociação e o encoder (C) é liberado
+	// logo depois do Close da ponte. Pegar o encoder de ac.browserOpus na hora
+	// do primeiro quadro podia casar a ponte nova com o encoder antigo.
+	paceEnc pcmEncoder
 }
 
 // pacedMaxQueued limita a fila do marcapasso a 200 ms: o excesso (rajada do
@@ -114,32 +119,50 @@ type pcmEncoder interface {
 // Chrome reage com buffer de segundos e voz esticada/comprimida.
 // O silêncio (fila vazia) passa pelo MESMO encoder: um quadro de silêncio pronto
 // (CELT) entre quadros de voz (SILK) picota o começo e o fim de cada fala.
-// enc só é usado pela goroutine do marcapasso. Não misturar com WriteOpus.
-func (b *Bridge) QueuePCM20(frame []float32, enc pcmEncoder) {
+// paceEnc só é usado pela goroutine do marcapasso. Não misturar com WriteOpus.
+func (b *Bridge) QueuePCM20(frame []float32) {
+	if b.paceEnc == nil {
+		return
+	}
 	b.paceOnce.Do(func() {
 		b.paceQ = make(chan []float32, pacedMaxQueued)
 		b.paceDone = make(chan struct{})
 		b.paceExit = make(chan struct{})
 		go func() {
 			defer close(b.paceExit)
-			b.paceAudio(b.paceQ, b.paceDone, enc)
+			b.paceAudio(b.paceQ, b.paceDone, b.paceEnc)
 		}()
 	})
 	if b.paceQ == nil { // ponte já fechada antes do primeiro quadro
 		return
 	}
+	b.paceQueued.Add(1)
 	for {
 		select {
 		case b.paceQ <- frame:
 			return
 		default: // cheia: descarta o mais antigo e tenta de novo
 			select {
-			case <-b.paceQ:
+			case old := <-b.paceQ:
 				b.paceDropped.Add(1)
+				if hasVoice(old) {
+					b.paceDroppedVoice.Add(1)
+				}
 			default:
 			}
 		}
 	}
+}
+
+// hasVoice diz se o quadro tem som acima de ~-40 dBFS (não é silêncio de
+// alinhamento): separa no log o descarte que se ouve do que não se ouve.
+func hasVoice(pcm []float32) bool {
+	for _, v := range pcm {
+		if v > 0.01 || v < -0.01 {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Bridge) paceAudio(q chan []float32, done chan struct{}, enc pcmEncoder) {
@@ -291,7 +314,7 @@ func (b *Bridge) Close() {
 			// Close da ponte (removeCall/setBridge).
 			<-b.paceExit
 			if b.log != nil {
-				b.log.Info("browser audio pacer", "underflows", b.paceUnderflows.Load(), "dropped", b.paceDropped.Load())
+				b.log.Info("browser audio pacer", "queued", b.paceQueued.Load(), "underflows", b.paceUnderflows.Load(), "dropped", b.paceDropped.Load(), "dropped_voice", b.paceDroppedVoice.Load())
 			}
 		}
 	})

@@ -119,6 +119,8 @@ func (m *CallManager) logMediaStatsLocked() {
 	unprot := atomic.SwapUint64(&m.unprotectErrN, 0)
 	decoded := atomic.SwapUint64(&m.recvDiagN, 0)
 	rms := 0.0
+	peerSamples, padded := m.peerEnergySamples, m.paddedSamples
+	m.paddedSamples = 0
 	if m.peerEnergySamples > 0 {
 		rms = math.Sqrt(m.peerEnergySum / float64(m.peerEnergySamples))
 	}
@@ -132,5 +134,6 @@ func (m *CallManager) logMediaStatsLocked() {
 	}
 	m.log.Info("call media stats (entrada)", "call_id", callID, "rtp_pkts", rtp, "audio_pkts", audio,
 		"srtp_errors", unprot, "decoded_frames", decoded, "peer_rms", math.Round(rms*10000)/10000,
+		"peer_samples", peerSamples, "padded_samples", padded,
 		"accepted_by", m.acceptedByJid)
 }

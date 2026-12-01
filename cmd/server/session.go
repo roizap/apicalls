@@ -588,7 +588,7 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 			// que o Opus recusa, e o bloco inteiro (com a voz) era descartado.
 			// o marcapasso da ponte codifica e entrega um quadro a cada 20 ms.
 			for _, frame := range media.SplitOpusFrames(media.Upsample16to48(pcm16)) {
-				ac.bridge.QueuePCM20(frame, ac.browserOpus)
+				ac.bridge.QueuePCM20(frame)
 			}
 			atomic.AddUint64(&ac.toBrowserN, 1)
 		} else if ac.rtpBridge == nil {

@@ -277,6 +277,7 @@ func (m *CallManager) alignPeerAudio(ts uint32, pcm []float32) []float32 {
 		return pcm
 	}
 	if gap > 0 {
+		m.paddedSamples += uint64(gap)
 		padded := make([]float32, int(gap)+int(origLen))
 		copy(padded[int(gap):], pcm)
 		pcm = padded

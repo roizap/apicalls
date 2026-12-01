@@ -53,8 +53,11 @@ type CallManager struct {
 	mohEnabled bool
 	mohPos     int
 
-	audioTimelineSet   bool
-	audioBaseTs        uint32
+	audioTimelineSet bool
+	audioBaseTs      uint32
+	// paddedSamples soma o silêncio que alignPeerAudio inseriu (diagnóstico,
+	// no log "call media stats (entrada)"); protegido por mu.
+	paddedSamples      uint64
 	audioPlayedSamples uint64
 
 	recvDiagN     uint64 // diagnóstico: nº de pacotes de áudio do peer recebidos/decodificados do relay
