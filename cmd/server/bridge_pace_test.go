@@ -46,6 +46,25 @@ func TestQueuePCM20(t *testing.T) {
 		t.Fatalf("encoder usado %d vezes depois do Close", n)
 	}
 
+	// abaixo da reserva o marcapasso toca silêncio e não consome a fila
+	reserva := &Bridge{localTrack: track}
+	for i := 0; i < pacedPrebuffer-1; i++ {
+		reserva.QueuePCM20([]float32{1}, &encoderTeste{})
+	}
+	time.Sleep(70 * time.Millisecond)
+	if n := len(reserva.paceQ); n != pacedPrebuffer-1 {
+		t.Fatalf("consumiu abaixo da reserva: fila com %d", n)
+	}
+	reserva.QueuePCM20([]float32{1}, nil) // completa a reserva: passa a tocar
+	time.Sleep(90 * time.Millisecond)
+	if n := len(reserva.paceQ); n != 0 {
+		t.Fatalf("reserva completa não tocou: fila com %d", n)
+	}
+	if n := reserva.paceUnderflows.Load(); n != 1 {
+		t.Fatalf("underflows=%d, quer 1 (esvaziou depois de tocar a reserva)", n)
+	}
+	reserva.Close()
+
 	fechada := &Bridge{localTrack: track}
 	fechada.Close()
 	done := make(chan struct{})

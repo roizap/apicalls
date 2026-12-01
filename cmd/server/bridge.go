@@ -88,12 +88,20 @@ type Bridge struct {
 	paceDone chan struct{}
 	paceExit chan struct{} // fechado quando o marcapasso termina
 	stopOnce sync.Once
+	// diagnóstico, no log do Close: fila vazia no meio da fala e quadros
+	// descartados por fila cheia.
+	paceUnderflows, paceDropped atomic.Uint64
 }
 
 // pacedMaxQueued limita a fila do marcapasso a 200 ms: o excesso (rajada do
 // relay, ou pacote atrasado tocado depois do silêncio de alinhamento) é
 // descartado em vez de virar atraso no navegador.
 const pacedMaxQueued = 10
+
+// pacedPrebuffer é a reserva (60 ms) que o marcapasso junta antes de tocar, e de
+// novo depois de esvaziar: o relay entrega blocos de 60 ms com atraso variável e,
+// sem reserva, a fila roda com 0–3 quadros e esvazia no meio da palavra.
+const pacedPrebuffer = 3
 
 // pcmEncoder é o encoder Opus 48 kHz da ponte (media.Codec).
 type pcmEncoder interface {
@@ -127,6 +135,7 @@ func (b *Bridge) QueuePCM20(frame []float32, enc pcmEncoder) {
 		default: // cheia: descarta o mais antigo e tenta de novo
 			select {
 			case <-b.paceQ:
+				b.paceDropped.Add(1)
 			default:
 			}
 		}
@@ -137,6 +146,7 @@ func (b *Bridge) paceAudio(q chan []float32, done chan struct{}, enc pcmEncoder)
 	t := time.NewTicker(20 * time.Millisecond)
 	defer t.Stop()
 	silence := make([]float32, 960)
+	buffering := true
 	for {
 		select {
 		case <-done:
@@ -144,9 +154,16 @@ func (b *Bridge) paceAudio(q chan []float32, done chan struct{}, enc pcmEncoder)
 		case <-t.C:
 		}
 		frame := silence
-		select {
-		case frame = <-q:
-		default:
+		if buffering && len(q) >= pacedPrebuffer {
+			buffering = false
+		}
+		if !buffering {
+			select {
+			case frame = <-q:
+			default: // esvaziou: silêncio e junta a reserva de novo
+				buffering = true
+				b.paceUnderflows.Add(1)
+			}
 		}
 		if opus, err := enc.Encode(frame); err == nil && len(opus) > 0 {
 			_ = b.WriteOpus(opus, 20*time.Millisecond)
@@ -273,6 +290,9 @@ func (b *Bridge) Close() {
 			// espera o marcapasso sair: o encoder (C) é liberado logo depois do
 			// Close da ponte (removeCall/setBridge).
 			<-b.paceExit
+			if b.log != nil {
+				b.log.Info("browser audio pacer", "underflows", b.paceUnderflows.Load(), "dropped", b.paceDropped.Load())
+			}
 		}
 	})
 	if b.pc != nil {
