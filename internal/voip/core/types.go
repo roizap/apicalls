@@ -32,6 +32,7 @@ const (
 	EndCallReasonUserEnded    EndCallReason = "user_ended"
 	EndCallReasonDeclined     EndCallReason = "declined"
 	EndCallReasonTimeout      EndCallReason = "timeout"
+	EndCallReasonIgnoredLocal EndCallReason = "ignored_local" // 2º aparelho: limpeza local, sem <reject>
 	EndCallReasonBusy         EndCallReason = "busy"
 	EndCallReasonCancelled    EndCallReason = "cancelled"
 	EndCallReasonFailed       EndCallReason = "failed"

@@ -278,7 +278,9 @@ npm run dev      # Vite na :5173, faz proxy de /api → http://localhost:8080
 | `WACALLS_UNIFIED_SESSION_MINUTES` | `5` | Intervalo mínimo entre os sinais "unified session" enviados ao conectar, como faz o WhatsApp Web (`0` desliga) |
 | `WACALLS_DEVICE_NAME` | `Windows` | Nome do aparelho em "Dispositivos conectados" (vale para pareamentos novos) |
 | `WACALLS_DEVICE_BROWSER` | `chrome` | Ícone/plataforma do aparelho: `chrome`, `edge`, `firefox`, `safari` ou `desktop` |
-| `WACALLS_RECORDING_DIR` | `$TMPDIR/wacalls-recordings` | Onde ficam os MP3s (retenção ~48h) |
+| `WACALLS_RECORDING_DIR` | `$TMPDIR/wacalls-recordings` | Onde ficam os MP3s |
+| `WACALLS_RECORDING_RETENTION_DAYS` | 48h | Dias que o MP3 fica no disco (inteiro > 0; inválido → 48h, com aviso no log) |
+| `WACALLS_STORE_MESSAGES` | ligado | `0` desliga o histórico de mensagens no Postgres da sessão |
 | `WACALLS_PUBLIC_BASE_URL` | — | Base pública p/ URLs de gravação, formulários e widget (ex.: `https://call.seudominio.com`) |
 | `WACALLS_WIDGET_KEY` | — | Chave-mestra para emitir tokens de widget (`POST /api/widget-tokens`) |
 | `WACALLS_WIDGET_SIGNING_SECRET` | — | Segredo de assinatura dos tokens de widget |
@@ -291,7 +293,7 @@ npm run dev      # Vite na :5173, faz proxy de /api → http://localhost:8080
 > **Gravação de chamada (opt-in por sessão).** Ligue em `PUT /api/sessions/{sid}/recording {"enabled":true}`
 > (ou pelo toggle "Gravar" no painel). O áudio dos dois lados é mixado num MP3 mono 16 kHz
 > que vira **nota privada** no Chatwoot e evento `recording` no webhook; o arquivo fica em
-> `GET /recordings/{callId}.mp3`. Requer `ffmpeg` (já na imagem).
+> `GET /recordings/{callId}.mp3` (exige `X-API-Key` quando `WACALLS_API_KEY` está setada). Requer `ffmpeg` (já na imagem).
 
 ---
 

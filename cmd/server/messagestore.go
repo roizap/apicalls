@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -11,6 +12,10 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+// storeMessagesEnabled: WACALLS_STORE_MESSAGES=0 desliga o histórico de mensagens
+// no Postgres da sessão (padrão: grava, como no upstream).
+func storeMessagesEnabled() bool { return os.Getenv("WACALLS_STORE_MESSAGES") != "0" }
 
 // storeMessageEvent persiste uma mensagem recebida (evento do whatsmeow) no
 // histórico. Roda em background para não travar o loop de eventos.
@@ -38,7 +43,7 @@ func (s *Session) storeMessageEvent(evt *events.Message) {
 // Sem isso só existia o que chegou ao vivo: GET de chats/mensagens e o import sob
 // demanda (que ancora na msg mais antiga de cada chat) não enxergavam o passado.
 func (s *Session) storeHistorySync(data *waHistorySync.HistorySync) {
-	if s.mgr.store == nil || data == nil {
+	if s.mgr.store == nil || data == nil || !storeMessagesEnabled() {
 		return
 	}
 	saved := 0
@@ -169,6 +174,9 @@ func (o chatOverview) MarshalJSON() ([]byte, error) {
 
 // saveMessage persiste (ou atualiza) uma mensagem. Idempotente por (session, chat, msg_id).
 func (s *sessionStore) saveMessage(ctx context.Context, sessionID string, m storedMessage) error {
+	if !storeMessagesEnabled() {
+		return nil // único ponto de escrita da tabela messages
+	}
 	var raw any
 	if len(m.Raw) > 0 {
 		raw = []byte(m.Raw)

@@ -324,3 +324,26 @@ func (m *CallManager) ownCredJid() string {
 type CallError struct{ Msg string }
 
 func (e *CallError) Error() string { return e.Msg }
+
+// AbandonCall encerra a chamada só localmente (estado + liberação de mídia/relay),
+// sem enviar nenhum stanza. Usado quando somos um 2º aparelho e não devemos
+// recusar: um <reject>/<terminate> daqui derruba a ligação no celular.
+func (m *CallManager) AbandonCall(callID string, reason core.EndCallReason) {
+	m.mu.Lock()
+	call := m.currentCall
+	if call == nil || call.CallID != callID || call.IsEnded() {
+		m.mu.Unlock()
+		return
+	}
+	_ = call.ApplyTransition(Transition{Type: TransitionTerminated, Reason: reason})
+	m.emitState()
+	m.mu.Unlock()
+	m.cleanupMedia()
+}
+
+// SeedCallForTest instala uma chamada como corrente (só para testes de outros pacotes).
+func (m *CallManager) SeedCallForTest(c *CallInfo) {
+	m.mu.Lock()
+	m.currentCall = c
+	m.mu.Unlock()
+}

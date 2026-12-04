@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -240,8 +241,8 @@ func (s *server) routes() http.Handler {
 	// Disparo em massa de ligações com áudio pré-gravado
 	mux.HandleFunc("POST /api/sessions/{sid}/broadcast", s.handleBroadcast)
 	mux.HandleFunc("GET /api/sessions/{sid}/broadcast/{cid}", s.handleBroadcastStatus)
-	// MP3 finalizado — rota pública (fora de /api/, sem API key): o id é
-	// não-enumerável e atua como capability.
+	// MP3 finalizado — fora de /api/, mas protegido por withAuth (X-API-Key)
+	// quando WACALLS_API_KEY está definida.
 	mux.HandleFunc("GET /recordings/{id}", s.handleRecording)
 
 	// Formulários (webview) — rotas PÚBLICAS (fora de /api/): o celular do
@@ -322,10 +323,10 @@ func withCORS(h http.Handler) http.Handler {
 func withAuth(h http.Handler, key, widgetKey string, sessionScope func(sid string) (acct, inbox int)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		guarded := strings.HasPrefix(p, "/api/") && !strings.HasSuffix(p, "/chatwoot/webhook")
+		guarded := (strings.HasPrefix(p, "/api/") && !strings.HasSuffix(p, "/chatwoot/webhook")) || strings.HasPrefix(p, "/recordings/")
 		if guarded {
 			got := requestAPIKey(r)
-			if got == key {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(key)) == 1 {
 				h.ServeHTTP(w, r) // chave-mestra: libera tudo
 				return
 			}
@@ -896,10 +897,13 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.broker.upsertCall(CallRecord{
+	outRec := CallRecord{
 		SessionID: sess.id, CallID: callID, Owner: &owner, Direction: "outbound", Peer: peer.String(),
 		StartedAt: time.Now().UnixMilli(), Status: StatusRinging,
-	})
+		PeerJID: peer.String(), Video: body.Video,
+	}
+	s.broker.upsertCall(outRec)
+	sess.dispatchCallWebhook(outRec, "")
 	writeJSON(w, http.StatusOK, map[string]any{"call": map[string]string{"callId": callID}})
 }
 
@@ -1052,7 +1056,7 @@ func (s *server) doReject(sess *Session, w http.ResponseWriter, r *http.Request)
 	// RejectCall envia o <reject> ao WhatsApp (encerra de fato a chamada de entrada).
 	err := ac.cm.RejectCall(r.Context(), id, core.EndCallReasonDeclined)
 	sess.removeCall(id)
-	s.broker.endCall(id, string(core.EndCallReasonDeclined))
+	sess.dispatchCallEnded(s.broker.endCall(id, string(core.EndCallReasonDeclined)))
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "status": "not_applied"})
 		return
@@ -1071,7 +1075,7 @@ func (s *server) doEndCall(sess *Session, w http.ResponseWriter, r *http.Request
 		_ = ac.cm.EndCall(r.Context(), core.EndCallReasonUserEnded)
 	}
 	sess.removeCall(id)
-	s.broker.endCall(id, string(core.EndCallReasonUserEnded))
+	sess.dispatchCallEnded(s.broker.endCall(id, string(core.EndCallReasonUserEnded)))
 	w.WriteHeader(http.StatusNoContent)
 }
 

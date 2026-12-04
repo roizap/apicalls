@@ -16,7 +16,6 @@ import (
 	"wacalls/internal/voip/core"
 	"wacalls/internal/voip/media"
 	"wacalls/internal/voip/signaling"
-	"wacalls/internal/voip/wanode"
 	"wacalls/internal/wa"
 
 	"database/sql"
@@ -477,10 +476,13 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 		// peer EXPOSTO = PN (resolvido ou do offer) ou vazio, NUNCA o LID cru (senão o
 		// widget/integração faz `phone || peer` e cria contato lixo — bug 01/10).
 		peerOut := phone
-		s.mgr.broker.upsertCall(CallRecord{
+		inRec := CallRecord{
 			SessionID: s.id, CallID: c.CallID, Direction: "inbound", Peer: peerOut,
 			StartedAt: time.Now().UnixMilli(), Status: StatusRinging,
-		})
+			PeerJID: c.PeerJid, Video: c.MediaType == core.CallMediaTypeVideo,
+		}
+		s.mgr.broker.upsertCall(inRec)
+		s.dispatchCallWebhook(inRec, "")
 		// diagnóstico: mostra o account_id da sessão e quantos assinantes vão
 		// receber. subs_matched inclui o painel (accountID 0); se um widget está
 		// aberto na conta certa, ele entra no matched — senão cai em
@@ -508,7 +510,7 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 				ac.rtpBridge.NotifyEnded(string(c.StateData.EndReason))
 			}
 			s.removeCall(c.CallID)
-			s.mgr.broker.endCall(c.CallID, string(c.StateData.EndReason))
+			s.dispatchCallEnded(s.mgr.broker.endCall(c.CallID, string(c.StateData.EndReason)))
 			return
 		}
 		// espelha a mudança de estado no WS (connected/hold/etc.) para o consumidor.
@@ -536,13 +538,15 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 		rec := CallRecord{
 			SessionID: s.id, CallID: c.CallID, Direction: dir, Peer: peerOut,
 			StartedAt: time.Now().UnixMilli(), Status: mapStatus(c.StateData.State),
-			Held: c.StateData.State == core.CallStateOnHold,
+			Held:    c.StateData.State == core.CallStateOnHold,
+			PeerJID: c.PeerJid, Video: c.MediaType == core.CallMediaTypeVideo,
 		}
 		if existing != nil {
 			rec.Owner = existing.Owner
 			rec.StartedAt = existing.StartedAt
 		}
 		s.mgr.broker.upsertCall(rec)
+		s.dispatchCallWebhook(rec, "")
 	}
 	cm.OnEnded = func(c *call.CallInfo) {
 		s.wsCallEvent(c.CallID, map[string]any{"type": "call-ended", "reason": string(c.StateData.EndReason)})
@@ -550,7 +554,7 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 			ac.rtpBridge.NotifyEnded(string(c.StateData.EndReason))
 		}
 		s.removeCall(c.CallID)
-		s.mgr.broker.endCall(c.CallID, string(c.StateData.EndReason))
+		s.dispatchCallEnded(s.mgr.broker.endCall(c.CallID, string(c.StateData.EndReason)))
 	}
 	cm.OnPeerAudio = func(pcm16 []float32) {
 		ac, ok := s.reg.get(callID)
@@ -683,7 +687,7 @@ func (s *Session) onIncomingOffer(ctx context.Context, evt *events.CallOffer) {
 			s.log.Error("panic ao tratar oferta de chamada; descartando", "call_id", callID,
 				"panic", r, "stack", string(debug.Stack()))
 			s.removeCall(callID)
-			s.mgr.broker.endCall(callID, "error")
+			s.dispatchCallEnded(s.mgr.broker.endCall(callID, "error"))
 		}
 	}()
 	// telefone real do chamador: o offer traz caller_pn em CallCreatorAlt quando o
@@ -713,7 +717,7 @@ func (s *Session) armRingTimeout(callID string) {
 }
 
 // expireRingingCall encerra uma chamada que ficou tocando além do timeout sem
-// nunca ter sido atendida nem recebido encerramento. Recusa no WhatsApp, avisa
+// nunca ter sido atendida nem recebido encerramento. NAO recusa no WhatsApp, avisa
 // TODOS os assinantes (call-ended) e libera a vaga.
 func (s *Session) expireRingingCall(callID string) {
 	ac, ok := s.reg.get(callID)
@@ -725,9 +729,13 @@ func (s *Session) expireRingingCall(callID string) {
 	}
 	s.log.Info("chamada expirada por timeout de toque (nunca recebeu encerramento do WhatsApp)",
 		"call_id", callID, "timeout_s", ringTimeoutSecs)
-	_ = ac.cm.RejectCall(s.mgr.appCtx, callID, core.EndCallReasonTimeout)
+	// Sem <reject>: somos o 2o aparelho do numero e um <reject> daqui derruba a
+	// ligacao no celular. So limpeza local (estado + relay/codec, sem stanza).
+	if ac.cm != nil {
+		ac.cm.AbandonCall(callID, core.EndCallReasonIgnoredLocal)
+	}
 	s.removeCall(callID)
-	s.mgr.broker.endCall(callID, string(core.EndCallReasonTimeout))
+	s.dispatchCallEnded(s.mgr.broker.endCall(callID, "ignored_local"))
 }
 
 func (s *Session) rejectOffer(ctx context.Context, node *waBinary.Node, from types.JID) {
@@ -735,18 +743,9 @@ func (s *Session) rejectOffer(ctx context.Context, node *waBinary.Node, from typ
 	if info == nil {
 		return
 	}
-	creator := wanode.AttrString(info.InnerNode.Attrs, "call-creator")
-	if creator == "" {
-		creator = from.String()
-	}
-	sock := wa.NewSocket(s.client)
-	own := sock.OwnLID()
-	if from.Server == types.DefaultUserServer {
-		own = sock.OwnPN()
-	}
-	reject := signaling.BuildRejectStanza(from, info.CallID, wanode.MustJID(creator), own)
-	_ = sock.SendNode(ctx, reject)
-	s.log.Info("inbound call rejected: session at capacity", "call_id", info.CallID)
+	// Sem <reject>: o 2o aparelho recusando derruba a ligacao no celular. So ignora
+	// (nao cria call local; o celular segue tocando normalmente).
+	s.log.Info("inbound call ignored (not rejected): session at capacity", "call_id", info.CallID)
 }
 
 // maybeMarkRead confirma leitura automática das mensagens recebidas quando
@@ -1394,7 +1393,7 @@ func (s *Session) declineRingingCall(callID string, reason core.EndCallReason) {
 	}
 	_ = ac.cm.RejectCall(s.mgr.appCtx, callID, reason)
 	s.removeCall(callID)
-	s.mgr.broker.endCall(callID, string(reason))
+	s.dispatchCallEnded(s.mgr.broker.endCall(callID, string(reason)))
 }
 
 func (s *Session) setRTPBridge(callID string, b *SIPRTPBridge) {

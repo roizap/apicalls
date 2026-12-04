@@ -27,7 +27,9 @@ type CallRecord struct {
 	Held      bool       `json:"held"`
 	EndedAt   *int64     `json:"endedAt,omitempty"`
 	EndReason string     `json:"endReason,omitempty"`
-	Source    string     `json:"source,omitempty"` // "sip" no modo agente; vazio = WhatsApp
+	Source    string     `json:"source,omitempty"`  // "sip" no modo agente; vazio = WhatsApp
+	PeerJID   string     `json:"peerJid,omitempty"` // JID cru (pode ser LID) p/ o webhook
+	Video     bool       `json:"video,omitempty"`
 }
 
 type AuthSnapshot struct {
@@ -382,12 +384,12 @@ func (b *Broker) ownerActiveCall(owner string) string {
 	return ""
 }
 
-func (b *Broker) endCall(id, reason string) {
+func (b *Broker) endCall(id, reason string) *CallRecord {
 	b.mu.Lock()
 	c, ok := b.calls[id]
 	if !ok {
 		b.mu.Unlock()
-		return
+		return nil
 	}
 	now := time.Now().UnixMilli()
 	c.Status = StatusEnded
@@ -404,6 +406,7 @@ func (b *Broker) endCall(id, reason string) {
 		"type": "call-ended", "sessionId": sessionID, "id": id, "owner": owner, "reason": reason, "endedAt": now,
 	})
 	b.broadcastCallList()
+	return &ended
 }
 
 func (b *Broker) broadcastCallList() {

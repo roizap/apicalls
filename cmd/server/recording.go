@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,8 +15,8 @@ import (
 )
 
 // Entrega da gravação: ao fim da chamada o MP3 mixado é (1) servido em
-// GET /recordings/{id} (rota pública — o id/callID é não-enumerável e funciona
-// como capability), (2) anexado no Chatwoot como NOTA PRIVADA na conversa do
+// GET /recordings/{id} (exige X-API-Key quando WACALLS_API_KEY está definida,
+// ver withAuth), (2) anexado no Chatwoot como NOTA PRIVADA na conversa do
 // número ligado (fica interno pros agentes, nunca vai pro cliente) e (3)
 // anunciado no webhook da sessão como evento "recording". Ligar/desligar é
 // por sessão (Session.recording).
@@ -85,8 +86,8 @@ func fmtDuration(seconds int) string {
 	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
-// handleRecording serve um MP3 finalizado. Rota pública (fora de /api/, sem API
-// key) — o id é não-enumerável e funciona como capability.
+// handleRecording serve um MP3 finalizado. Fora de /api/, mas exige
+// X-API-Key quando WACALLS_API_KEY está definida (ver withAuth).
 func (s *server) handleRecording(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !safeRecordingID(id) {
@@ -163,7 +164,16 @@ func cleanupOldRecordings(log *slog.Logger) {
 	if err != nil {
 		return
 	}
-	cutoff := time.Now().Add(-48 * time.Hour)
+	// WACALLS_RECORDING_RETENTION_DAYS (padrão: 48h, como no upstream)
+	keep := 48 * time.Hour
+	if v := os.Getenv("WACALLS_RECORDING_RETENTION_DAYS"); v != "" {
+		if d, err := strconv.Atoi(v); err == nil && d > 0 {
+			keep = time.Duration(d) * 24 * time.Hour
+		} else {
+			log.Warn("WACALLS_RECORDING_RETENTION_DAYS inválida; usando 48h", "valor", v)
+		}
+	}
+	cutoff := time.Now().Add(-keep)
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
