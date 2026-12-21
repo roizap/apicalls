@@ -3,6 +3,8 @@ package call
 import (
 	"context"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -266,16 +268,34 @@ func (m *CallManager) RejectCall(ctx context.Context, callID string, reason core
 	}
 	_ = call.ApplyTransition(Transition{Type: TransitionLocalRejected, Reason: reason})
 	peer := wanode.MustJID(call.PeerJid)
-	// from=ownID no perfil do peer: LID p/ peer @lid, PN p/ peer @s.whatsapp.net.
+	creator := wanode.MustJID(call.CallCreator)
+	// Modo do <reject> (WACALLS_REJECT_MODE), para confirmar em ligação real qual
+	// faz o aparelho de quem ligou parar de tocar quando somos 2º aparelho:
+	//   lid (padrão, comportamento anterior): from=LID p/ peer @lid, PN p/ @s.whatsapp.net;
+	//   pn: from=PN sempre (igual ao RejectCall de referência do whatsmeow);
+	//   +terminate (lid+terminate, pn+terminate): manda também um <terminate> depois.
+	mode := rejectMode()
 	own := m.sock.OwnLID()
-	if peer.Server == types.DefaultUserServer {
+	if peer.Server == types.DefaultUserServer || strings.HasPrefix(mode, "pn") || own.IsEmpty() {
 		own = m.sock.OwnPN()
 	}
-	node := signaling.BuildRejectStanza(peer, call.CallID, wanode.MustJID(call.CallCreator), own)
+	nodes := []waBinary.Node{signaling.BuildRejectStanza(peer, call.CallID, creator, own)}
+	if strings.HasSuffix(mode, "+terminate") {
+		nodes = append(nodes, signaling.BuildTerminateStanza(peer, call.CallID, creator))
+	}
+	m.log.Info("reject: enviando", "call_id", call.CallID, "mode", mode, "from", own.String(), "to", peer.ToNonAD().String(), "creator", creator.String())
 	m.emitState()
 	m.mu.Unlock()
 
-	go m.sendEndStanza(ctx, node)
+	// Contexto próprio: o da requisição HTTP é cancelado assim que a resposta sai, e o
+	// sendEndStanza desistia em silêncio (ctx.Err() != nil) antes de o stanza sair.
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	go func() {
+		defer cancel()
+		for _, n := range nodes {
+			m.sendEndStanza(sendCtx, n)
+		}
+	}()
 	m.cleanupMedia()
 	return nil
 }
@@ -304,7 +324,11 @@ func (m *CallManager) EndCall(ctx context.Context, reason core.EndCallReason) er
 // sendEndStanza envia reject/terminate com 1 nova tentativa: socket em
 // reconexão perdia o stanza e o outro lado seguia tocando/em chamada.
 func (m *CallManager) sendEndStanza(ctx context.Context, node waBinary.Node) {
-	if _, err := m.sock.Query(ctx, node); err == nil || ctx.Err() != nil {
+	if _, err := m.sock.Query(ctx, node); err == nil {
+		m.log.Info("fim de chamada enviado", "tag", stanzaTag(node))
+		return
+	} else if ctx.Err() != nil {
+		m.log.Warn("fim de chamada não enviado: contexto encerrado", "tag", stanzaTag(node), "err", err)
 		return
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -319,6 +343,24 @@ func (m *CallManager) ownCredJid() string {
 		return lid.String()
 	}
 	return m.sock.OwnPN().String()
+}
+
+// rejectMode lê WACALLS_REJECT_MODE (lid, pn, lid+terminate, pn+terminate); vazio = lid.
+func rejectMode() string {
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("WACALLS_REJECT_MODE"))); v {
+	case "pn", "lid+terminate", "pn+terminate", "lid":
+		return v
+	default:
+		return "lid"
+	}
+}
+
+// stanzaTag devolve a tag interna (reject/terminate) para o log.
+func stanzaTag(n waBinary.Node) string {
+	if c, ok := n.Content.([]waBinary.Node); ok && len(c) > 0 {
+		return c[0].Tag
+	}
+	return n.Tag
 }
 
 type CallError struct{ Msg string }
