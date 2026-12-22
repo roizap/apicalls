@@ -313,7 +313,14 @@ func (m *CallManager) EndCall(ctx context.Context, reason core.EndCallReason) er
 	m.emitState()
 	m.mu.Unlock()
 
-	go m.sendEndStanza(ctx, node)
+	// Contexto próprio, como no RejectCall: o de quem encerra (requisição HTTP, ponte da IA)
+	// costuma estar sendo cancelado nesta hora, e o <terminate> não saía — o aparelho do outro
+	// lado seguia tocando ou em chamada (log "fim de chamada não enviado: contexto encerrado").
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	go func() {
+		defer cancel()
+		m.sendEndStanza(sendCtx, node)
+	}()
 	if m.OnEnded != nil {
 		m.OnEnded(ended)
 	}
