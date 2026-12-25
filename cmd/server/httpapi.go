@@ -61,6 +61,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/reject", s.handleReject)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/video/{action}", s.handleCallVideo)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/hold", s.handleHold)
+	mux.HandleFunc("PUT /api/hold-music/{key}", s.handlePutHoldMusic)
+	mux.HandleFunc("GET /api/hold-music/{key}", s.handleGetHoldMusic)
+	mux.HandleFunc("DELETE /api/hold-music/{key}", s.handleDeleteHoldMusic)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/resume", s.handleResume)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/mute", s.handleCallMute)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/hand", s.handleCallHand)
@@ -744,7 +747,8 @@ func (s *server) handleCallVideo(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleHold coloca uma chamada ativa em espera. Body opcional {"moh": true} liga a
-// música de espera para o interlocutor (padrão: true). O leg segue vivo.
+// música de espera para o interlocutor (padrão: true); "moh_key" escolhe a música
+// enviada em /api/hold-music/{key} (sem ela, a padrão). O leg segue vivo.
 func (s *server) handleHold(w http.ResponseWriter, r *http.Request) {
 	sess := s.sessionByID(w, r.PathValue("sid"))
 	if sess == nil {
@@ -762,12 +766,13 @@ func (s *server) handleHold(w http.ResponseWriter, r *http.Request) {
 	}
 	moh := true // por padrão toca música de espera
 	var body struct {
-		MOH *bool `json:"moh"`
+		MOH    *bool  `json:"moh"`
+		MOHKey string `json:"moh_key"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) == nil && body.MOH != nil {
 		moh = *body.MOH
 	}
-	if err := ac.cm.Hold(moh); err != nil {
+	if err := ac.cm.HoldWith(moh, loadHoldMusic(body.MOHKey, s.log)); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
@@ -818,12 +823,13 @@ func (s *server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		To string `json:"to"`
+		To     string `json:"to"`
+		MOHKey string `json:"moh_key"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
 	// Melhor esforço: coloca em espera com música. Se já estiver em espera, tudo bem.
-	_ = ac.cm.Hold(true)
+	_ = ac.cm.HoldWith(true, loadHoldMusic(body.MOHKey, s.log))
 
 	from := clientID(r)
 	s.broker.reassignOwner(id, nil) // libera o dono para o alvo poder assumir

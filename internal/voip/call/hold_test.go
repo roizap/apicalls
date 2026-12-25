@@ -83,3 +83,17 @@ func TestNextMohFrameEnrolaNoLoop(t *testing.T) {
 		t.Fatalf("mohPos não deu wrap: %d >= %d", m.mohPos, len(mohLoop))
 	}
 }
+
+func TestNextMohFrameUsaMusicaPropria(t *testing.T) {
+	m := &CallManager{mohCustom: []float32{0.1, 0.2, 0.3}}
+	got := m.nextMohFrameLocked(4)
+	for i, want := range []float32{0.1, 0.2, 0.3, 0.1} {
+		if got[i] != want {
+			t.Fatalf("amostra %d = %v, esperava %v", i, got[i], want)
+		}
+	}
+	m.mohCustom, m.mohPos = nil, 0
+	if f := m.nextMohFrameLocked(960); len(f) != 960 || m.mohPos != 960 {
+		t.Fatal("sem música própria devia tocar a padrão")
+	}
+}

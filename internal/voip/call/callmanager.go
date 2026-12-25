@@ -54,6 +54,8 @@ type CallManager struct {
 	held       bool
 	mohEnabled bool
 	mohPos     int
+	// mohCustom substitui a música padrão nesta espera (nil = padrão).
+	mohCustom []float32
 
 	audioTimelineSet bool
 	audioBaseTs      uint32
@@ -120,7 +122,10 @@ func (m *CallManager) CurrentCall() *CallInfo {
 // áudio do atendente (enviando música de espera se moh=true, senão silêncio) e de
 // encaminhar o áudio do peer ao navegador. Não sinaliza mute ao WhatsApp de propósito,
 // para o interlocutor continuar recebendo mídia (a música).
-func (m *CallManager) Hold(moh bool) error {
+func (m *CallManager) Hold(moh bool) error { return m.HoldWith(moh, nil) }
+
+// HoldWith é o Hold com uma música própria (16 kHz mono, em loop); vazia toca a padrão.
+func (m *CallManager) HoldWith(moh bool, music []float32) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.currentCall == nil {
@@ -131,6 +136,7 @@ func (m *CallManager) Hold(moh bool) error {
 	}
 	m.held = true
 	m.mohEnabled = moh
+	m.mohCustom = music
 	m.mohPos = 0
 	m.emitState()
 	return nil
@@ -148,6 +154,7 @@ func (m *CallManager) Resume() error {
 	}
 	m.held = false
 	m.mohEnabled = false
+	m.mohCustom = nil
 	m.emitState()
 	return nil
 }
